@@ -1,0 +1,150 @@
+if (redScore > greenScore && redScore > 10) return "red";
+if (greenScore > redScore && greenScore > 10) return "green";
+} catch (e) {}
+return null;
+}
+async function setupCamera() {
+const stream = await navigator.mediaDevices.getUserMedia({
+video: { facingMode: { ideal: "environment" }, width: { ideal: 640 }, height: { ideal: 480 } },
+audio: false
+});
+video.srcObject = stream;
+return new Promise((resolve) => {
+video.onloadedmetadata = () => {
+video.play();
+canvas.width = video.videoWidth;
+canvas.height = video.videoHeight;
+resolve();
+};
+});
+}
+async function detectLoop() {
+const t0 = performance.now();
+const predictions = await model.detect(video, 5, 0.52);
+const dt = Math.round(performance.now() - t0);
+ctx.clearRect(0, 0, canvas.width, canvas.height);
+const t = I18N[currentLang];
+const screenArea = canvas.width * canvas.height;
+let topAlert = null;
+let highestUrgency = 0;
+predictions.forEach(pred => {
+const [x, y, w, h] = pred.bbox;
+const areaRatio = (w * h) / screenArea;
+const centerX = x + w / 2;
+const relX = centerX / canvas.width;
+let posText = t.center;
+if (relX < 0.35) posText = t.left;
+else if (relX > 0.65) posText = t.right;
+let urgency = 0;
+let distTag = t.distFar;
+let boxColor = "#00e676";
+if (areaRatio > 0.22) {
+urgency = 2;
+distTag = t.distDanger;
+boxColor = "#ff1744";
+} else if (areaRatio > 0.08) {
+urgency = 1;
+distTag = t.distNear;
+boxColor = "#ffea00";
+}
+const labelName = t.labels[pred.class] || pred.class;
+let extraMsg = "";
+if (pred.class === "traffic light") {
+const light = detectTrafficLightColor(video, pred.bbox);
+if (light === "red") {
+extraMsg = ，${t.redLight};
+urgency = Math.max(urgency, 2);
+boxColor = "#ff1744";
+} else if (light === "green") {
+extraMsg = ，${t.greenLight};
+urgency = Math.max(urgency, 1);
+}
+}
+ctx.strokeStyle = boxColor;
+ctx.lineWidth = 3;
+ctx.strokeRect(x, y, w, h);
+ctx.fillStyle = boxColor;
+const tagText = ${labelName} [${distTag}];
+ctx.font = "bold 16px sans-serif";
+const textWidth = ctx.measureText(tagText).width;
+ctx.fillRect(x, Math.max(0, y - 24), textWidth + 10, 24);
+ctx.fillStyle = "#000";
+ctx.fillText(tagText, x + 5, Math.max(17, y - 6));
+if (urgency > highestUrgency) {
+highestUrgency = urgency;
+const prefix = urgency === 2 ? t.dangerPrefix : t.nearPrefix;
+topAlert = ${prefix}${posText}${t.has}${labelName}${extraMsg};
+}
+});
+if (topAlert) {
+statusEl.innerText = topAlert;
+speak(topAlert, highestUrgency);
+}
+perfEl.innerText = 推論耗時：${dt} ms | 偵測物件：${predictions.length} 個;
+requestAnimationFrame(detectLoop);
+}
+startBtn.addEventListener("click", async () => {
+const t = I18N[currentLang];
+startBtn.disabled = true;
+startBtn.innerText = t.loadingModel;
+statusEl.innerText = t.loadingModel;
+speak(t.sysStart, 1, true);
+try {
+await setupCamera();
+await tf.ready();
+model = await cocoSsd.load({ base: "lite_mobilenet_v2" });
+startBtn.style.display = "none";
+bottomBar.style.display = "flex";
+statusEl.innerText = t.ready;
+speak(t.sysActive, 1, true);
+detectLoop();
+} catch (err) {
+startBtn.disabled = false;
+startBtn.innerText = t.startBtn;
+statusEl.innerText = ❌ 啟動失敗：${err.message}（請確認已允許相機權限並使用 HTTPS 網址）;
+}
+});
+describeBtn.addEventListener("click", async () => {
+const t = I18N[currentLang];
+const apiKey = apiKeyInput.value.trim();
+if (!apiKey) {
+statusEl.innerText = t.noApiKey;
+speak(t.noApiKey, 1, true);
+return;
+}
+describeBtn.disabled = true;
+statusEl.innerText = t.analyzing;
+speak(t.analyzing, 1, true);
+try {
+const snapCanvas = document.createElement("canvas");
+snapCanvas.width = video.videoWidth;
+snapCanvas.height = video.videoHeight;
+snapCanvas.getContext("2d").drawImage(video, 0, 0);
+const base64Data = snapCanvas.toDataURL("image/jpeg", 0.7).split(",")[1];
+const promptMap = {
+"zh-TW": "請用繁體中文簡短描述這張畫面中的前方路況、障礙物與任何重要文字標示，適合語音朗讀給視障者聽（50字以內）。",
+"zh-CN": "请用简体中文简短描述这张画面中的前方路况、障碍物与任何重要文字标识，适合语音朗读给视障者听（50字以内）。",
+"en-US": "Briefly describe the path ahead, obstacles, and any visible text in under 30 words for visually impaired navigation."
+};
+const res = await fetch(https://googleapis.com{apiKey}, {
+method: "POST",
+headers: { "Content-Type": "application/json" },
+body: JSON.stringify({
+contents: [{
+parts: [
+{ text: promptMap[currentLang] },
+{ inline_data: { mime_type: "image/jpeg", data: base64Data } }
+]
+}]
+})
+});
+const data = await res.json();
+const reply = data?.candidates?.[0]?.content?.parts?.[0]?.text || "無法取得分析結果";
+statusEl.innerText = 🤖 ${reply};
+speak(reply, 2, true);
+} catch (err) {
+statusEl.innerText = ❌ AI 分析失敗：${err.message};
+} finally {
+describeBtn.disabled = false;
+}
+});
